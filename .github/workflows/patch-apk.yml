@@ -1,4 +1,4 @@
-name: Patch APK (inject https proxy)
+name: Patch APK (HttpClient proxy)
 
 on:
   workflow_dispatch:
@@ -9,13 +9,6 @@ on:
       proxy_port:
         description: "プロキシのポート"
         default: "7998"
-      also_http:
-        description: "http.proxyHost/Port も設定する"
-        type: boolean
-        default: false
-      target_class:
-        description: "注入先クラス(空ならランチャーActivityを自動検出)"
-        default: ""
 
 jobs:
   patch:
@@ -35,44 +28,30 @@ jobs:
           echo "BT=$BT" >> "$GITHUB_ENV"
           echo "build-tools: $BT"
 
-      - name: Detect target class
-        run: |
-          TARGET="${{ github.event.inputs.target_class }}"
-          if [ -z "$TARGET" ]; then
-            TARGET=$("$BT/aapt" dump badging input.apk \
-              | grep -m1 "launchable-activity" \
-              | sed -E "s/.*name='([^']+)'.*/\1/")
-          fi
-          if [ -z "$TARGET" ]; then
-            echo "注入先クラスを検出できませんでした。target_class を指定してください"; exit 1
-          fi
-          echo "TARGET=$TARGET" >> "$GITHUB_ENV"
-          echo "target: $TARGET"
-
-      - name: Decode (resources untouched)
+      # -r: リソースは元のまま(再コンパイルしない)ので壊れにくい
+      - name: Decode
         run: java -jar apktool.jar d -r -f input.apk -o decoded
 
-      - name: Inject System.setProperty
+      - name: Show HttpClient usage (reference)
         run: |
-          EXTRA=""
-          if [ "${{ github.event.inputs.also_http }}" = "true" ]; then EXTRA="--also-http"; fi
-          python3 inject_proxy.py decoded "$TARGET" \
+          grep -rn "DefaultHttpClient;-><init>\|AndroidHttpClient;->newInstance" decoded/smali* || true
+
+      - name: Inject proxy into HttpClient
+        run: |
+          python3 inject_httpclient_proxy.py decoded \
             --host "${{ github.event.inputs.proxy_host }}" \
-            --port "${{ github.event.inputs.proxy_port }}" $EXTRA
+            --port "${{ github.event.inputs.proxy_port }}"
 
       - name: Rebuild
         run: java -jar apktool.jar b decoded -o unsigned.apk
 
       - name: Zipalign and sign (Android 2.3 compatible)
         run: |
-          # 証明書自体も SHA1 で作る(古い端末が SHA-256 証明書を読めないことがあるため)
           keytool -genkeypair -noprompt -keystore patch.jks -storetype JKS \
             -storepass android -keypass android -alias patch \
             -keyalg RSA -keysize 2048 -sigalg SHA1withRSA -validity 10000 \
             -dname "CN=patch, OU=patch, O=patch, C=JP"
-          # apksigner は zipalign の「後」に署名する
           "$BT/zipalign" -f -p 4 unsigned.apk aligned.apk
-          # --min-sdk-version 9 で Android 2.3 が検証できる v1(JAR)署名を作る
           "$BT/apksigner" sign \
             --ks patch.jks --ks-pass pass:android --key-pass pass:android \
             --ks-key-alias patch \
