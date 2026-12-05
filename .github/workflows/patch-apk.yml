@@ -1,4 +1,4 @@
-name: Patch APK (inject https proxy)
+name: Patch APKk (inject https proxy)
 
 on:
   workflow_dispatch:
