@@ -63,18 +63,29 @@ jobs:
       - name: Rebuild
         run: java -jar apktool.jar b decoded -o unsigned.apk
 
-      - name: Sign (v1 / SHA1, Android 2.3 compatible) and zipalign
+      - name: Zipalign and sign (Android 2.3 compatible)
         run: |
-          keytool -genkeypair -noprompt -keystore patch.keystore \
+          # 証明書自体も SHA1 で作る(古い端末が SHA-256 証明書を読めないことがあるため)
+          keytool -genkeypair -noprompt -keystore patch.jks -storetype JKS \
             -storepass android -keypass android -alias patch \
-            -keyalg RSA -keysize 2048 -validity 10000 \
+            -keyalg RSA -keysize 2048 -sigalg SHA1withRSA -validity 10000 \
             -dname "CN=patch, OU=patch, O=patch, C=JP"
-          # Android 2.3 は SHA-256 の JAR 署名を検証できないので SHA1 を明示
-          jarsigner -sigalg SHA1withRSA -digestalg SHA1 \
-            -keystore patch.keystore -storepass android -keypass android \
-            unsigned.apk patch
-          "$BT/zipalign" -f -v 4 unsigned.apk output.apk
-          "$BT/zipalign" -c -v 4 output.apk | tail -n1
+          # apksigner は zipalign の「後」に署名する
+          "$BT/zipalign" -f -p 4 unsigned.apk aligned.apk
+          # --min-sdk-version 9 で Android 2.3 が検証できる v1(JAR)署名を作る
+          "$BT/apksigner" sign \
+            --ks patch.jks --ks-pass pass:android --key-pass pass:android \
+            --ks-key-alias patch \
+            --min-sdk-version 9 \
+            --v1-signing-enabled true --v2-signing-enabled false \
+            --v3-signing-enabled false --v4-signing-enabled false \
+            --out output.apk aligned.apk
+
+      - name: Verify
+        run: |
+          "$BT/apksigner" verify -v --min-sdk-version 9 output.apk
+          "$BT/zipalign" -c 4 output.apk && echo "zipalign OK"
+          "$BT/aapt" dump badging output.apk | grep -E "^(package|sdkVersion|targetSdkVersion|launchable-activity)"
 
       - uses: actions/upload-artifact@v4
         with:
